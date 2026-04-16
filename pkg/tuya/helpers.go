@@ -42,11 +42,9 @@ func GetStreamType(skill *Skill, streamResolution string) int {
 }
 
 func IsHEVC(skill *Skill, streamType int) bool {
-	for _, video := range skill.Videos {
-		if video.StreamType == streamType {
-			return video.CodecType == 4
-		}
-	}
-
+	// LOCAL PATCH: force H264 negotiation. The NHC-OP20S reports codecType 4
+	// (H265) but sends multi-layer HEVC (SHVC) NAL units that ffmpeg cannot
+	// decode. The camera supports H264 (confirmed in SDP answer), so forcing
+	// non-HEVC makes the SDP offer request H264 instead.
 	return false
 }
