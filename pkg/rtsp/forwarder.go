@@ -65,6 +65,12 @@ type RTPClient struct {
 	backAudioRTPChannel byte
 
 	lastActivity time.Time
+
+	// dead is set to true when a write to this client's socket fails. The
+	// forwarder stops attempting further writes for this client; the normal
+	// server cleanup path (triggered by the peek loop noticing EOF after we
+	// close the socket) removes the entry from the map.
+	dead bool
 }
 
 func NewRTPForwarder() *RTPForwarder {
@@ -274,14 +280,21 @@ func (rf *RTPForwarder) ForwardVideoPacket(packet *rtp.Packet) {
 		return
 	}
 
-	// Forward to all clients
+	// Forward to all clients. On write failure we close the client's socket
+	// so the server's peek loop detects EOF and runs the normal cleanup path.
+	// We mark the client as dead to suppress further writes while cleanup completes.
 	for sessionID, client := range rf.clients {
+		if client.dead {
+			continue
+		}
 		client.lastActivity = time.Now()
 
 		if client.transportMode == TransportUDP {
 			if client.videoConn != nil {
 				if _, err := client.videoConn.Write(data); err != nil {
-					core.Logger.Error().Err(err).Msgf("Error forwarding video packet to UDP client %s", sessionID)
+					core.Logger.Error().Err(err).Msgf("Error forwarding video packet to UDP client %s; marking dead", sessionID)
+					client.dead = true
+					_ = client.videoConn.Close()
 				} else if rf.firstVideoPacket {
 					rf.firstVideoPacket = false
 					core.Logger.Trace().Msgf("Successfully sent first video packet to UDP client %s on port %d",
@@ -291,7 +304,9 @@ func (rf *RTPForwarder) ForwardVideoPacket(packet *rtp.Packet) {
 		} else if client.transportMode == TransportTCP {
 			if client.tcpConn != nil {
 				if err := rf.sendInterleavedRTP(client.tcpConn, client.videoRTPChannel, data); err != nil {
-					core.Logger.Error().Err(err).Msgf("Error forwarding video packet to TCP client %s", sessionID)
+					core.Logger.Error().Err(err).Msgf("Error forwarding video packet to TCP client %s; closing socket", sessionID)
+					client.dead = true
+					_ = client.tcpConn.Close()
 				} else if rf.firstVideoPacket {
 					rf.firstVideoPacket = false
 					core.Logger.Trace().Msgf("Successfully sent first video packet to TCP client %s on channel %d",
@@ -317,14 +332,19 @@ func (rf *RTPForwarder) ForwardAudioPacket(packet *rtp.Packet) {
 		return
 	}
 
-	// Forward to all clients
+	// See ForwardVideoPacket for the rationale on closing the socket + marking dead.
 	for sessionID, client := range rf.clients {
+		if client.dead {
+			continue
+		}
 		client.lastActivity = time.Now()
 
 		if client.transportMode == TransportUDP {
 			if client.audioConn != nil {
 				if _, err := client.audioConn.Write(data); err != nil {
-					core.Logger.Error().Err(err).Msgf("Error forwarding audio packet to UDP client %s", sessionID)
+					core.Logger.Error().Err(err).Msgf("Error forwarding audio packet to UDP client %s; marking dead", sessionID)
+					client.dead = true
+					_ = client.audioConn.Close()
 				} else if rf.firstAudioPacket {
 					rf.firstAudioPacket = false
 					core.Logger.Trace().Msgf("Successfully sent first audio packet to UDP client %s on port %d",
@@ -334,7 +354,9 @@ func (rf *RTPForwarder) ForwardAudioPacket(packet *rtp.Packet) {
 		} else if client.transportMode == TransportTCP {
 			if client.tcpConn != nil {
 				if err := rf.sendInterleavedRTP(client.tcpConn, client.audioRTPChannel, data); err != nil {
-					core.Logger.Error().Err(err).Msgf("Error forwarding audio packet to TCP client %s", sessionID)
+					core.Logger.Error().Err(err).Msgf("Error forwarding audio packet to TCP client %s; closing socket", sessionID)
+					client.dead = true
+					_ = client.tcpConn.Close()
 				} else if rf.firstAudioPacket {
 					rf.firstAudioPacket = false
 					core.Logger.Trace().Msgf("Successfully sent first audio packet to TCP client %s on channel %d",
